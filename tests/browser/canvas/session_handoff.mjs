@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { addCanvasNode } from "../canvas_creation.mjs";
 import { chooseGenerationModel } from "../providers/model_picker.mjs";
 import { launchBrowser } from "../engine.mjs";
+import { attachPageDiagnostics, withFailureDiagnostics } from "../support/pageDiagnostics.mjs";
+import { installRequestHold } from "../support/requestHold.mjs";
 
 const base = process.env.CREATION_WEB_URL ?? "http://127.0.0.1:5179";
 const api = process.env.CREATION_API_URL ?? "http://127.0.0.1:8019";
@@ -384,20 +386,26 @@ try {
       const pattern = chat ? "**/edit-session/first-edit" : "**/edit-session/handoffs/*/confirm";
       let held;
       await focus();
-      await sender.route(pattern, route => { held = route; }, { times: 1 });
+      const diagnostics = await attachPageDiagnostics(owner);
       try {
-        await guest.keyboard.insertText(line);
-        await until(() => Boolean(held), Boolean, kind + " request intercepted before reload");
-        await guest.keyboard.insertText(suffix);
-        assert.equal(await saved(), "");
-        await guest.reload();
-        await root.waitFor();
+        await sender.route(pattern, route => { held = route; }, { times: 1 });
+        try {
+          await guest.keyboard.insertText(line);
+          await until(() => Boolean(held), Boolean, kind + " request intercepted before reload");
+          await guest.keyboard.insertText(suffix);
+          assert.equal(await saved(), "");
+          await guest.reload();
+          await root.waitFor();
+        } finally {
+          if (held) await held.abort().catch(error => {
+            if (!held.request().failure()) throw error;
+          });
+        }
+        await withFailureDiagnostics(diagnostics, `${locale} ${kind} owner after requester reload`, () =>
+          owner.locator(".cw-handoff-status").waitFor({ state: "hidden" }));
       } finally {
-        if (held) await held.abort().catch(error => {
-          if (!held.request().failure()) throw error;
-        });
+        await diagnostics.dispose();
       }
-      await owner.locator(".cw-handoff-status").waitFor({ state: "hidden" });
       await recovery.waitFor();
       const restored = await recovery.locator("textarea").inputValue();
       assert.equal(restored, line + suffix);
@@ -451,17 +459,14 @@ try {
       await editor.click();
       assert.deepEqual(await Promise.all([role(owner), role(guest)]), ["edit", "preview"]);
       assert.equal(requests.length, 0);
+      const armHold = await installRequestHold(context, /\/edit-session\/(?:first-edit|handoffs\/[^/]+\/confirm)$/);
       const hold = async (pattern, trigger) => {
-        const gate = Promise.withResolvers();
-        const started = Promise.withResolvers();
-        await context.route(pattern, async route => {
-          started.resolve();
-          await gate.promise;
-          await route.continue().catch(() => {});
-        }, { times: 1 });
+        const held = armHold(request => request.method() === "POST" &&
+          request.url().includes(path + "/edit-session/") &&
+          (pattern.endsWith("/confirm") ? request.url().endsWith("/confirm") : request.url().endsWith("/first-edit")));
         await trigger();
-        await Promise.race([started.promise, guest.waitForTimeout(8000).then(() => { throw Error(pattern); })]);
-        return gate.resolve;
+        await Promise.race([held.started, guest.waitForTimeout(8000).then(() => { throw Error(pattern); })]);
+        return held.release;
       };
       const confirm = "**/edit-session/handoffs/*/confirm";
       const line = locale === "zh-CN" ? "第一句台词" : "The first line";
