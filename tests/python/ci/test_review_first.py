@@ -15,13 +15,13 @@ ROOT = Path(__file__).resolve().parents[3]
 spec = importlib.util.spec_from_file_location('review_first', ROOT / 'scripts/ci/review_first.py')
 gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)
-HEAD, MERGE = 'a' * 40, 'b' * 40
+HEAD, MERGE, BASE, TREE = 'a' * 40, 'b' * 40, 'e' * 40, 'f' * 40
 REPO = 'example/project'
 ROOT_API = f'repos/{REPO}'
 SOURCE = {'id': 123, 'owner': {'login': 'author'}}
 UPSTREAM = {'id': 789, 'owner': {'login': 'example'}}
 PR = {
-    'number': 17, 'base': {'ref': 'main'},
+    'number': 17, 'base': {'ref': 'main', 'sha': BASE},
     'head': {'ref': 'ci-review-first/example', 'sha': HEAD, 'repo': SOURCE},
     'user': {'login': 'author'}, 'state': 'open', 'draft': False,
     'merge_commit_sha': MERGE,
@@ -31,8 +31,8 @@ REVIEW = {
     'commit_id': HEAD, 'state': 'COMMENTED', 'submitted_at': '2026-12-22T11:00:00Z',
     'user': {'login': 'reviewer'}, 'author_association': 'COLLABORATOR',
 }
-STATIC_NAME = f'review-first-static-17-{MERGE}'
-STARTED_NAME = f'review-first-started-17-{MERGE}'
+STATIC_NAME = f'review-first-static-17-{BASE}-{HEAD}-{TREE}'
+STARTED_NAME = f'review-first-started-17-{BASE}-{HEAD}-{TREE}'
 STATIC_PATH = f'{ROOT_API}/actions/artifacts?name={STATIC_NAME}&per_page=100&page=1'
 STARTED_PATH = f'{ROOT_API}/actions/artifacts?name={STARTED_NAME}&per_page=100&page=1'
 JOBS_PATH = f'{ROOT_API}/actions/runs/100/attempts/1/jobs?per_page=100&page=1'
@@ -56,6 +56,10 @@ def case():
     jobs += [{'name': f'checks / {lane}', 'conclusion': 'skipped'}
              for lane in ['python', 'python-native', 'windows-cli', 'frontend', 'browser', 'desktop']]
     routes = {
+        f'{ROOT_API}/git/commits/{"c" * 40}': {'sha': 'c' * 40, 'tree': {'sha': 'c' * 40},
+             'parents': [{'sha': BASE}, {'sha': HEAD}]},
+        f'{ROOT_API}/git/commits/{MERGE}': {'sha': MERGE, 'tree': {'sha': TREE},
+             'parents': [{'sha': BASE}, {'sha': HEAD}]},
         f'{ROOT_API}/pulls/17': pr,
         f'{ROOT_API}/collaborators/reviewer/permission': {'permission': 'write'},
         REVIEWS_PATH: [review],
@@ -119,8 +123,8 @@ def test_live_candidate_must_still_match(case, change):
 def test_other_merge_candidate_cannot_reuse_artifact(case):
     _, _, routes, pr, _ = case
     pr['merge_commit_sha'] = 'c' * 40
-    routes[STATIC_PATH.replace(MERGE, 'c' * 40)] = {'artifacts': []}
-    routes[STARTED_PATH.replace(MERGE, 'c' * 40)] = {'artifacts': []}
+    routes[STATIC_PATH.replace(TREE, 'c' * 40)] = {'artifacts': []}
+    routes[STARTED_PATH.replace(TREE, 'c' * 40)] = {'artifacts': []}
     assert not admit(case)
     assert dispatch(case) is None
 
@@ -243,7 +247,7 @@ def test_release_keeps_required_suite_and_never_runs_on_review():
     assert "needs.static.result == 'success'" in admission['if']
     assert 'inputs.review-first-pilot' in admission['if']
     assert admission['permissions'] == {'contents': 'read', 'actions': 'read', 'pull-requests': 'read'}
-    assert admission['steps'][1]['run'] == 'python scripts/ci/review_first.py admit'
+    assert admission['steps'][1]['run'].splitlines()[0] == 'python scripts/ci/review_first.py admit'
     assert admission['steps'][0]['with']['persist-credentials'] is False
     assert release['permissions'] == {'contents': 'read'}
     assert workflow('nightly')['jobs']['gate-parity']['permissions'] == jobs['checks']['permissions']
@@ -341,8 +345,8 @@ def test_same_sha_candidates_dispatch_their_own_original_runs(case, source, bran
     second_signal = copy.deepcopy(signal)
     second_signal['workflow_run'].update(head_branch=branch, head_repository=source)
     query = quote(f'{source["owner"]["login"]}:{branch}', safe='')
-    static_name = f'review-first-static-18-{second["merge_commit_sha"]}'
-    started_name = f'review-first-started-18-{second["merge_commit_sha"]}'
+    static_name = f'review-first-static-18-{BASE}-{HEAD}-{"c" * 40}'
+    started_name = f'review-first-started-18-{BASE}-{HEAD}-{"c" * 40}'
     routes.update({
         f'{ROOT_API}/pulls?state=open&base=main&head={query}&per_page=100&page=1': [second],
         f'{ROOT_API}/pulls/18': second,
@@ -404,8 +408,8 @@ def test_upstream_signal_with_same_sha_same_branch_forks_dispatches_each_under_o
     second.update(number=18, merge_commit_sha='c' * 40)
     second['head']['repo'] = {'id': 456, 'owner': {'login': 'other'}}
     routes[f'{ROOT_API}/pulls?state=open&base=main&per_page=100&page=1'] = [pr, second]
-    static_name = f'review-first-static-18-{"c" * 40}'
-    started_name = f'review-first-started-18-{"c" * 40}'
+    static_name = f'review-first-static-18-{BASE}-{HEAD}-{"c" * 40}'
+    started_name = f'review-first-started-18-{BASE}-{HEAD}-{"c" * 40}'
     routes.update({
         f'{ROOT_API}/pulls/18': second,
         f'{ROOT_API}/pulls/18/reviews?per_page=100&page=1': [],
@@ -502,3 +506,53 @@ def test_dispatch_cli_posts_only_admission_job_rerun(case, tmp_path, monkeypatch
     gate.main()
     assert calls == [(['gh', 'api', '--method', 'POST', f'{ROOT_API}/actions/jobs/200/rerun'],
                       {'check': True, 'timeout': 30})]
+
+
+def test_regenerated_merge_metadata_preserves_admission_and_static_identity(case):
+    _, _, routes, pr, _ = case
+    regenerated = 'c' * 40
+    routes[f'{ROOT_API}/git/commits/{regenerated}']['tree']['sha'] = TREE
+    pr['merge_commit_sha'] = regenerated
+    assert admit(case)
+    assert dispatch(case) == (100, 200)
+    routes[STARTED_PATH]['artifacts'] = [
+        {'name': STARTED_NAME, 'expired': False, 'workflow_run': {'id': 100}}]
+    assert dispatch(case) is None
+
+
+@pytest.mark.parametrize('change', [
+    {'parents': [{'sha': HEAD}, {'sha': BASE}]},
+    {'parents': [{'sha': BASE}, {'sha': 'd' * 40}]},
+    {'parents': [{'sha': BASE}, {'sha': HEAD}, {'sha': 'd' * 40}]},
+    {'sha': 'd' * 40},
+    {'tree': {'sha': 'malformed'}},
+])
+def test_regenerated_candidate_requires_exact_parents_and_valid_tree(case, change):
+    _, _, routes, pr, _ = case
+    regenerated = 'c' * 40
+    commit = routes[f'{ROOT_API}/git/commits/{regenerated}']
+    commit['tree']['sha'] = TREE
+    commit.update(change)
+    pr['merge_commit_sha'] = regenerated
+    assert not admit(case)
+    assert dispatch(case) is None
+
+
+def test_changed_base_cannot_reuse_previously_successful_static(case):
+    _, _, routes, pr, _ = case
+    pr['base']['sha'] = 'd' * 40
+    assert not admit(case)
+    assert dispatch(case) is None
+
+
+def test_artifact_keys_bind_base_head_and_merge_tree():
+    release = workflow('release-checks')['jobs']
+    for job, prefix in [('static', 'static'), ('review-first', 'started')]:
+        marker = next(step for step in release[job]['steps']
+                      if step.get('uses', '').startswith('actions/upload-artifact@'))
+        assert marker['with']['name'] == (
+            f'review-first-{prefix}-${{{{ github.event.pull_request.number }}}}-'
+            '${{ github.event.pull_request.base.sha }}-${{ github.event.pull_request.head.sha }}-'
+            '${{ steps.candidate.outputs.tree }}')
+        candidate = next(step for step in release[job]['steps'] if step.get('id') == 'candidate')
+        assert 'git rev-parse HEAD^{tree}' in candidate['run']

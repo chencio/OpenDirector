@@ -67,8 +67,10 @@ def matching_run(run, pr):
 
 
 def eligible_runs(repo, pr, prefix, *, read=api):
-    candidate = pr['merge_commit_sha']
-    name = f'review-first-{prefix}-{pr["number"]}-{candidate}'
+    tree = merge_tree(repo, pr, pr.get('merge_commit_sha'), read=read)
+    if not tree:
+        return
+    name = f'review-first-{prefix}-{pr["number"]}-{pr["base"]["sha"]}-{pr["head"]["sha"]}-{tree}'
     path = f'repos/{repo}/actions/artifacts?name={quote(name, safe="")}'
     for artifact in pages(path, 'artifacts', read=read):
         if artifact.get('name') != name or artifact.get('expired'):
@@ -86,6 +88,25 @@ def live_candidate(pr, head, merge_sha):
             and SHA.fullmatch(head or '') is not None
             and SHA.fullmatch(merge_sha or '') is not None
             and pr['head']['sha'] == head and pr.get('merge_commit_sha') == merge_sha)
+
+
+def merge_tree(repo, pr, merge_sha, *, read=api):
+    base = pr.get('base', {}).get('sha', '')
+    head = pr.get('head', {}).get('sha', '')
+    if not all(SHA.fullmatch(value or '') for value in (base, head, merge_sha)):
+        return None
+    commit = read(f'repos/{repo}/git/commits/{merge_sha}')
+    tree = commit.get('tree', {}).get('sha', '')
+    if (commit.get('sha') != merge_sha or
+            [parent.get('sha') for parent in commit.get('parents', [])] != [base, head] or
+            not SHA.fullmatch(tree or '')):
+        return None
+    return tree
+
+
+def same_merge_content(repo, pr, merge_sha, *, read=api):
+    original = merge_tree(repo, pr, merge_sha, read=read)
+    return bool(original and original == merge_tree(repo, pr, pr.get('merge_commit_sha'), read=read))
 
 
 def review_authorized(repo, pr, *, read=api):
@@ -134,8 +155,10 @@ def admit(event, repo, merge_sha, run_id, attempt, *, read=api):
         return False, 'initial PR event runs static only'
     pr_event = event['pull_request']
     pr = read(f'repos/{repo}/pulls/{int(pr_event["number"])}')
-    if (not live_candidate(pr, pr_event['head']['sha'], merge_sha)
-            or source_key(pr) != source_key(pr_event)):
+    if (not live_candidate(pr, pr_event['head']['sha'], pr.get('merge_commit_sha'))
+            or source_key(pr) != source_key(pr_event)
+            or pr.get('base', {}).get('sha') != pr_event.get('base', {}).get('sha')
+            or not same_merge_content(repo, pr, merge_sha, read=read)):
         return False, 'live PR or merge candidate changed, closed, or draft'
     if not review_authorized(repo, pr, read=read):
         return False, 'no current independent PRECHECK PASS, or unresolved block'

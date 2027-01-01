@@ -81,12 +81,15 @@ jobs:
           PUSH_BASE_SHA: ${{ github.event.before }}
         run: python scripts/ci/select_checks.py
       - name: Record static pass for this exact pilot merge candidate
+        id: candidate
         if: inputs.review-first-pilot && steps.scope.outputs.run-heavy != 'false'
-        run: printf '%s\n' "$GITHUB_SHA" > review-first-static.txt
+        run: |
+          printf '%s\n' "$GITHUB_SHA" > review-first-static.txt
+          echo "tree=$(git rev-parse HEAD^{tree})" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: inputs.review-first-pilot && steps.scope.outputs.run-heavy != 'false'
         with:
-          name: review-first-static-${{ github.event.pull_request.number }}-${{ github.sha }}
+          name: review-first-static-${{ github.event.pull_request.number }}-${{ github.event.pull_request.base.sha }}-${{ github.event.pull_request.head.sha }}-${{ steps.candidate.outputs.tree }}
           path: review-first-static.txt
           if-no-files-found: error
           retention-days: 14
@@ -106,12 +109,15 @@ jobs:
         with:
           persist-credentials: false
       - name: Admit full checks after independent PRECHECK PASS
+        id: candidate
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python scripts/ci/review_first.py admit
+        run: |
+          python scripts/ci/review_first.py admit
+          echo "tree=$(git rev-parse HEAD^{tree})" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: review-first-started-${{ github.event.pull_request.number }}-${{ github.sha }}
+          name: review-first-started-${{ github.event.pull_request.number }}-${{ github.event.pull_request.base.sha }}-${{ github.event.pull_request.head.sha }}-${{ steps.candidate.outputs.tree }}
           path: review-first-started.txt
           if-no-files-found: error
           retention-days: 14
