@@ -231,9 +231,9 @@ def dispatch_target(event, repo, *, number=None, key=None, read=api):
     if any(eligible_runs(repo, pr, 'started', read=read)):
         return None, 'this candidate already admitted; use existing run for retry'
     runs = list(eligible_runs(repo, pr, 'static', read=read))
-    if len(runs) != 1:
-        return None, 'no unique original static run'
-    run = runs[0]
+    if not runs or any(type(run.get('id')) is not int or run['id'] <= 0 for run in runs):
+        return None, 'no original static run for this candidate'
+    run = max(runs, key=lambda value: value['id'])
     if run.get('run_attempt') != 1:
         return None, 'automatic retry already attempted; manual retry only'
     if run.get('status') != 'completed' or run.get('conclusion') != 'failure':

@@ -556,3 +556,27 @@ def test_artifact_keys_bind_base_head_and_merge_tree():
             '${{ steps.candidate.outputs.tree }}')
         candidate = next(step for step in release[job]['steps'] if step.get('id') == 'candidate')
         assert 'git rev-parse HEAD^{tree}' in candidate['run']
+
+
+def test_reopened_same_content_uses_latest_original_run(case):
+    _, _, routes, _, _ = case
+    routes[STATIC_PATH]['artifacts'].append(
+        {'name': STATIC_NAME, 'expired': False, 'workflow_run': {'id': 101}})
+    latest = f'{ROOT_API}/actions/runs/101'
+    routes[latest] = {**routes[RUN_PATH], 'id': 101}
+    latest_jobs = f'{ROOT_API}/actions/runs/101/attempts/1/jobs?per_page=100&page=1'
+    routes[latest_jobs] = {'jobs': [
+        {**job, 'id': 201, 'run_id': 101} if job['name'] == gate.ADMISSION_JOB
+        else copy.deepcopy(job) for job in routes[JOBS_PATH]['jobs']]}
+    assert dispatch(case) == (101, 201)
+    routes[STATIC_PATH]['artifacts'].reverse()
+    assert dispatch(case) == (101, 201)
+    routes[latest]['run_attempt'] = 2
+    assert dispatch(case) is None
+    routes[latest]['run_attempt'] = 1
+    routes[latest_jobs]['jobs'][0]['conclusion'] = 'failure'
+    assert dispatch(case) is None
+    routes[latest_jobs]['jobs'][0]['conclusion'] = 'success'
+    routes[STARTED_PATH]['artifacts'] = [
+        {'name': STARTED_NAME, 'expired': False, 'workflow_run': {'id': 100}}]
+    assert dispatch(case) is None
